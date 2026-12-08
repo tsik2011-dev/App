@@ -14,6 +14,7 @@ import {
     getApproverPendingActionByMemberEmail,
     getEnforcedApprovalWorkflows,
     getEnforcedApprovalWorkflowsForMembers,
+    isSingleWorkflowIntegrationMode,
 } from '@libs/WorkflowUtils';
 
 import ONYXKEYS from '@src/ONYXKEYS';
@@ -99,6 +100,7 @@ function useApprovalWorkflows(policy: OnyxEntry<Policy>): UseApprovalWorkflowsRe
     const policyID = policy?.id;
     const {localeCompare} = useLocalize();
     const shouldUseRules = useShouldUseApprovalWorkflowRules();
+    const shouldApplyWorkflowRules = shouldUseRules && !isSingleWorkflowIntegrationMode(policy);
     const {login: currentUserLogin = ''} = useCurrentUserPersonalDetails();
     const {rulesCollection, approvalWorkflowRules} = usePolicyApprovalWorkflowRules(policyID);
 
@@ -113,21 +115,21 @@ function useApprovalWorkflows(policy: OnyxEntry<Policy>): UseApprovalWorkflowsRe
         localeCompare,
         currentUserLogin,
         rules: approvalWorkflowRules,
-        shouldUseRules,
+        shouldUseRules: shouldApplyWorkflowRules,
     });
 
     // Rules saves mark the rules, not the employees, so the workflows show the rules' pending state and errors
-    const approvalWorkflows = shouldUseRules
+    const approvalWorkflows = shouldApplyWorkflowRules
         ? convertedApprovalWorkflows.map((workflow) => {
               const {pendingAction, errors} = getApprovalWorkflowRulesOfflineFeedback(workflow.members, rulesCollection);
               return {...workflow, pendingAction: workflow.pendingAction ?? pendingAction, errors};
           })
         : convertedApprovalWorkflows;
 
-    const isAdvanceApproval = (approvalWorkflows.length > 1 || (approvalWorkflows?.at(0)?.approvers ?? []).length > 1) && isControlPolicy(policy);
+    const filteredApprovalWorkflows = getEnforcedApprovalWorkflows(approvalWorkflows, policy, shouldApplyWorkflowRules);
+    const enforcedApprovalWorkflows = getEnforcedApprovalWorkflowsForMembers(approvalWorkflows, policy, shouldApplyWorkflowRules);
 
-    const filteredApprovalWorkflows = getEnforcedApprovalWorkflows(approvalWorkflows, policy, shouldUseRules);
-    const enforcedApprovalWorkflows = getEnforcedApprovalWorkflowsForMembers(approvalWorkflows, policy, shouldUseRules);
+    const isAdvanceApproval = (filteredApprovalWorkflows.length > 1 || (filteredApprovalWorkflows?.at(0)?.approvers ?? []).length > 1) && isControlPolicy(policy);
 
     return {
         approvalWorkflows,
@@ -136,8 +138,8 @@ function useApprovalWorkflows(policy: OnyxEntry<Policy>): UseApprovalWorkflowsRe
         availableMembers,
         usedApproverEmails,
         isAdvanceApproval,
-        approverPendingActionByMemberEmail: getApproverPendingActionByMemberEmail(policy, enforcedApprovalWorkflows, shouldUseRules ? rulesCollection : undefined),
-        shouldUseApprovalWorkflowRules: shouldUseRules,
+        approverPendingActionByMemberEmail: getApproverPendingActionByMemberEmail(policy, enforcedApprovalWorkflows, shouldApplyWorkflowRules ? rulesCollection : undefined),
+        shouldUseApprovalWorkflowRules: shouldApplyWorkflowRules,
         rulesCollection,
     };
 }

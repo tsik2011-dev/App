@@ -141,4 +141,42 @@ describe('useApprovalWorkflows', () => {
 
         expect(result.current.isAdvanceApproval).toBe(false);
     });
+
+    it('enforces a single workflow ending at finalApprover, ignores stale rules, and reports no advanced approval when TriNet is in basic mode under MULTIPLE_APPROVERS', async () => {
+        await Onyx.set(ONYXKEYS.BETAS, [CONST.BETAS.MULTIPLE_APPROVERS]);
+        await createApprovalWorkflowRules([SUBMITTER_EMAIL], OWNER_EMAIL);
+        const employees: PolicyEmployeeList = {
+            [OWNER_EMAIL]: {email: OWNER_EMAIL, submitsTo: OWNER_EMAIL, role: CONST.POLICY.ROLE.ADMIN},
+            [SUBMITTER_EMAIL]: buildEmployee(SUBMITTER_EMAIL, APPROVER_EMAIL),
+            [APPROVER_EMAIL]: {
+                email: APPROVER_EMAIL,
+                submitsTo: APPROVER_EMAIL,
+                forwardsTo: OWNER_EMAIL,
+                role: CONST.POLICY.ROLE.USER,
+            },
+        };
+        const policy = buildPolicy({
+            employeeList: employees,
+            approvalMode: CONST.POLICY.APPROVAL_MODE.BASIC,
+            connections: {
+                [CONST.POLICY.CONNECTIONS.NAME.ZENEFITS]: {
+                    config: {
+                        approvalMode: CONST.ZENEFITS.APPROVAL_MODE.BASIC,
+                        finalApprover: APPROVER_EMAIL,
+                    },
+                },
+            },
+        });
+
+        const {result} = await renderApprovalWorkflows(policy);
+
+        expect(result.current.shouldUseApprovalWorkflowRules).toBe(false);
+        expect(result.current.approvalWorkflows).toHaveLength(1);
+        expect(result.current.filteredApprovalWorkflows).toHaveLength(1);
+        expect(result.current.filteredApprovalWorkflows.at(0)?.approvers.map((approver) => approver.email)).toEqual([APPROVER_EMAIL]);
+        expect(result.current.enforcedApprovalWorkflows.at(0)?.members.map((member) => member.email)).toEqual(
+            expect.arrayContaining([OWNER_EMAIL, SUBMITTER_EMAIL, APPROVER_EMAIL]),
+        );
+        expect(result.current.isAdvanceApproval).toBe(false);
+    });
 });

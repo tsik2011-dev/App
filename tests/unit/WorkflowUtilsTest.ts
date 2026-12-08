@@ -1167,6 +1167,53 @@ describe('WorkflowUtils', () => {
             const unassignedMember = defaultWorkflow?.members.find((m) => m.email === 'unassigned@example.com');
             expect(unassignedMember).toBeDefined();
         });
+
+        it('Should terminate the default workflow at HR finalApprover in basic mode even when finalApprover has stale forwardsTo', () => {
+            const employees: PolicyEmployeeList = {
+                'owner@example.com': {email: 'owner@example.com', submitsTo: 'owner@example.com'},
+                'member@example.com': {email: 'member@example.com', submitsTo: 'finalapprover@example.com'},
+                'finalapprover@example.com': {
+                    email: 'finalapprover@example.com',
+                    submitsTo: 'finalapprover@example.com',
+                    forwardsTo: 'owner@example.com',
+                    approvalLimit: 50000,
+                    overLimitForwardsTo: 'owner@example.com',
+                },
+            };
+            const policy = createMock<Policy>({
+                ...createMockPolicy(employees, 'owner@example.com'),
+                owner: 'owner@example.com',
+                approver: 'owner@example.com',
+                connections: {
+                    [CONST.POLICY.CONNECTIONS.NAME.ZENEFITS]: {
+                        config: {
+                            approvalMode: CONST.ZENEFITS.APPROVAL_MODE.BASIC,
+                            finalApprover: 'finalapprover@example.com',
+                        },
+                    },
+                },
+            });
+            const personalDetailsForTest: PersonalDetailsList = {
+                'owner@example.com': {accountID: 1, login: 'owner@example.com', displayName: 'Owner'},
+                'member@example.com': {accountID: 2, login: 'member@example.com', displayName: 'Member'},
+                'finalapprover@example.com': {accountID: 3, login: 'finalapprover@example.com', displayName: 'Final Approver'},
+            };
+
+            const {approvalWorkflows, usedApproverEmails} = convertPolicyEmployeesToApprovalWorkflows({
+                policy,
+                personalDetails: personalDetailsForTest,
+                localeCompare,
+            });
+
+            expect(approvalWorkflows).toHaveLength(1);
+            const defaultWorkflow = approvalWorkflows.find((w) => w.isDefault);
+            expect(defaultWorkflow?.approvers.map((a) => a.email)).toEqual(['finalapprover@example.com']);
+            expect(defaultWorkflow?.approvers.at(0)?.forwardsTo).toBeUndefined();
+            expect(defaultWorkflow?.members.map((m) => m.email)).toEqual(
+                expect.arrayContaining(['owner@example.com', 'member@example.com', 'finalapprover@example.com']),
+            );
+            expect(usedApproverEmails).toEqual(['finalapprover@example.com']);
+        });
     });
 
     describe('mergeWorkflowMembersWithAvailableMembers', () => {
@@ -3488,6 +3535,41 @@ describe('WorkflowUtils', () => {
                 expect(ruleBasedWorkflow?.approvers.map((approver) => approver.email)).toEqual(['1@example.com', '2@example.com', '3@example.com', '4@example.com']);
             });
 
+            it('Should terminate the default workflow at HR finalApprover in basic mode when falling back to employeeList', () => {
+                const employees: PolicyEmployeeList = {
+                    '1@example.com': {email: '1@example.com', submitsTo: '1@example.com'},
+                    '2@example.com': {
+                        email: '2@example.com',
+                        submitsTo: '2@example.com',
+                        forwardsTo: '1@example.com',
+                        approvalLimit: 50000,
+                        overLimitForwardsTo: '1@example.com',
+                    },
+                    '5@example.com': {email: '5@example.com', submitsTo: '2@example.com'},
+                };
+                const policy: Policy = {
+                    ...createPolicy(employees, '1@example.com'),
+                    owner: '1@example.com',
+                    connections: {
+                        [CONST.POLICY.CONNECTIONS.NAME.ZENEFITS]: {
+                            config: {
+                                approvalMode: CONST.ZENEFITS.APPROVAL_MODE.BASIC,
+                                finalApprover: '2@example.com',
+                            },
+                        },
+                    },
+                };
+
+                const staleRules = keyRules(buildApprovalWorkflowRules(buildWorkflow([5], [1])));
+                const {approvalWorkflows} = convertApprovalWorkflowRulesToWorkflows({policy, personalDetails, localeCompare, rules: staleRules});
+
+                expect(approvalWorkflows).toHaveLength(1);
+                const defaultWorkflow = approvalWorkflows.find((workflow) => workflow.isDefault);
+                expect(defaultWorkflow?.approvers.map((approver) => approver.email)).toEqual(['2@example.com']);
+                expect(defaultWorkflow?.approvers.at(0)?.forwardsTo).toBeUndefined();
+                expect(defaultWorkflow?.members.map((member) => member.email)).toEqual(expect.arrayContaining(['1@example.com', '2@example.com', '5@example.com']));
+            });
+
             it.each([
                 [
                     'an over-limit approver sends the reports under their own limit to a different final approver',
@@ -3907,6 +3989,21 @@ describe('WorkflowUtils', () => {
             // When the workflows are narrowed to the enforced ones
             // Then the conservative single-workflow reading applies rather than every workflow
             expect(getEnforcedApprovalWorkflows(workflows, undefined, false)).toEqual([defaultWorkflow]);
+        });
+
+        it.each([
+            [CONST.POLICY.CONNECTIONS.NAME.ZENEFITS, {approvalMode: CONST.ZENEFITS.APPROVAL_MODE.BASIC, finalApprover: 'final@example.com'}],
+            [CONST.POLICY.CONNECTIONS.NAME.GUSTO, {approvalMode: CONST.GUSTO.APPROVAL_MODE.BASIC, finalApprover: 'final@example.com'}],
+            [CONST.POLICY.CONNECTIONS.NAME.MERGE_HR, {integration: 'workday', approvalMode: CONST.MERGE.APPROVAL_MODE.BASIC, finalApprover: 'final@example.com', groups: []}],
+            [CONST.POLICY.CONNECTIONS.NAME.MERGE_ATS, {integration: 'greenhouse', approvalMode: CONST.MERGE.APPROVAL_MODE.BASIC}],
+        ])('enforces only the default workflow when %s is in basic approval mode, even under the beta or stale ADVANCED mode', (connectionName, config) => {
+            const policy = createMock<Policy>({
+                approvalMode: CONST.POLICY.APPROVAL_MODE.ADVANCED,
+                connections: {[connectionName]: {config}},
+            });
+
+            expect(getEnforcedApprovalWorkflows(workflows, policy, true)).toEqual([defaultWorkflow]);
+            expect(getEnforcedApprovalWorkflows(workflows, policy, false)).toEqual([defaultWorkflow]);
         });
     });
 

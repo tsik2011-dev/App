@@ -31,7 +31,7 @@ import type {ApprovalWorkflowRulesDiff} from './RuleUtils';
 
 import {isBankAccountPartiallySetup} from './BankAccountUtils';
 import {getConnectedHRProvider, getHRAdvancedModeFinalApprover, getHRFinalApprover, isAnyHRConnected, isHRAdvancedMode, isAnyHRReadOnlyWorkflowMode} from './merge/HRUtils';
-import {getConnectedATSProvider, isAnyRecruitingReadOnlyWorkflowMode} from './merge/RecruitingUtils';
+import {getConnectedATSProvider, isAnyRecruitingReadOnlyWorkflowMode, isRecruitingAdvancedMode} from './merge/RecruitingUtils';
 import {rand64} from './NumberUtils';
 import {
     canMemberWrite,
@@ -95,6 +95,34 @@ function getApprovalWorkflowSource(policy: OnyxEntry<Policy>, policyID: string |
 
 function isApprovalWorkflowLockedByIntegration(policy: OnyxEntry<Policy>): boolean {
     return isAnyHRReadOnlyWorkflowMode(policy) || isAnyRecruitingReadOnlyWorkflowMode(policy);
+}
+
+/** True when a connected HR or Recruiting integration locks workflows to a single default approver (read-only basic mode). */
+function isSingleWorkflowIntegrationMode(policy: OnyxEntry<Policy>): boolean {
+    return isApprovalWorkflowLockedByIntegration(policy) && !isHRAdvancedMode(policy) && !isRecruitingAdvancedMode(policy);
+}
+
+/** Projects `employeeList` onto the single integration-enforced `defaultApprover` without mutating stored policy data. */
+function getEffectiveEmployeesForWorkflowConversion(policy: OnyxEntry<Policy>, defaultApprover: string): PolicyEmployeeList {
+    const employees = policy?.employeeList ?? {};
+    if (!isSingleWorkflowIntegrationMode(policy) || !defaultApprover) {
+        return employees;
+    }
+
+    const projected: PolicyEmployeeList = {};
+    for (const [key, employee] of Object.entries(employees)) {
+        if (!employee) {
+            continue;
+        }
+        projected[key] = {
+            ...employee,
+            submitsTo: defaultApprover,
+            forwardsTo: undefined,
+            overLimitForwardsTo: undefined,
+            approvalLimit: undefined,
+        };
+    }
+    return projected;
 }
 
 type GetApproversParams = {
@@ -683,8 +711,8 @@ function findFirstNonExpensifyApprover(employees: PolicyEmployeeList, startEmail
 
 /** Convert a list of policy employees to a list of approval workflows */
 function convertPolicyEmployeesToApprovalWorkflows({policy, personalDetails, firstApprover, localeCompare, currentUserLogin}: PolicyConversionParams): PolicyConversionResult {
-    const employees = policy?.employeeList ?? {};
     const defaultApprover = getHRFinalApprover(policy) ?? getDefaultApprover(policy);
+    const employees = getEffectiveEmployeesForWorkflowConversion(policy, defaultApprover);
     const approvalWorkflows: Record<string, ApprovalWorkflow> = {};
     const shouldFilterOutExpensifyTeam = shouldFilterExpensifyTeam(policy?.owner, currentUserLogin);
 
@@ -823,6 +851,10 @@ function convertPolicyEmployeesToApprovalWorkflows({policy, personalDetails, fir
  * downgrading a workspace leaves each member's `submitsTo` in place.
  */
 function getEnforcedApprovalWorkflows(approvalWorkflows: ApprovalWorkflow[], policy: OnyxEntry<Policy>, shouldUseRules: boolean): ApprovalWorkflow[] {
+    if (isSingleWorkflowIntegrationMode(policy)) {
+        return approvalWorkflows.filter((workflow) => workflow.isDefault);
+    }
+
     if (shouldUseRules || policy?.approvalMode === CONST.POLICY.APPROVAL_MODE.ADVANCED || policy?.approvalMode === CONST.POLICY.APPROVAL_MODE.DYNAMICEXTERNAL || isHRAdvancedMode(policy)) {
         return approvalWorkflows;
     }
@@ -2550,9 +2582,10 @@ function convertApprovalWorkflowRulesToWorkflows({
     currentUserLogin,
     rules: rulesParam,
 }: PolicyConversionParams): PolicyConversionResult {
-    const employees = policy?.employeeList ?? {};
-    const rules = rulesParam ?? {};
     const defaultApprover = getHRFinalApprover(policy) ?? getDefaultApprover(policy);
+    const isSingleWorkflowIntegration = isSingleWorkflowIntegrationMode(policy);
+    const employees = getEffectiveEmployeesForWorkflowConversion(policy, defaultApprover);
+    const rules = isSingleWorkflowIntegration ? {} : (rulesParam ?? {});
     const shouldFilterOutExpensifyTeam = shouldFilterExpensifyTeam(policy?.owner, currentUserLogin);
     const hrAdvancedModeFinalApproverEmail = getHRAdvancedModeFinalApprover(policy);
 
@@ -2895,6 +2928,7 @@ export {
     hasRuleBasedDefaultWorkflow,
     includesEveryWorkspaceMember,
     isApprovalWorkflowLockedByIntegration,
+    isSingleWorkflowIntegrationMode,
     getEligibleExistingBusinessBankAccounts,
     getOpenConnectedToPolicyBusinessBankAccounts,
     isOptionalOverLimitApprover,
